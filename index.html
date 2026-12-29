@@ -159,7 +159,7 @@ input:focus,select:focus{border-color:var(--accent)}
 
 <!-- ONBOARDING -->
 <div id="onboarding">
-  <div class="ob-logo">Car<span>Pool</span> <span style="font-size:0.7rem;color:var(--text2);font-weight:400">v1.6db</span></div>
+  <div class="ob-logo">Car<span>Pool</span> <span style="font-size:0.7rem;color:var(--text2);font-weight:400">v1.7db</span></div>
   <div class="ob-sub">Gestione carpooling tra colleghi</div>
   <div class="ob-card">
     <div class="ob-tabs">
@@ -198,7 +198,7 @@ input:focus,select:focus{border-color:var(--accent)}
 <div id="app">
   <header class="app-header">
     <div class="header-logo">
-      Car<span>Pool</span> <span style="font-size:0.65rem;color:var(--text2);font-weight:400">v1.6db</span>
+      Car<span>Pool</span> <span style="font-size:0.65rem;color:var(--text2);font-weight:400">v1.7db</span>
       <span class="header-group" id="header-group-code"></span>
     </div>
     <div id="sync-badge" class="sync-badge sync-off" onclick="syncNow()" title="Sincronizza">
@@ -1149,6 +1149,114 @@ function changePersonColor(id, color) {
   const picker=document.getElementById('color-picker-'+id);
   if(picker) picker.classList.add('hidden');
   renderAll(); pushState(); showToast('Colore aggiornato!');
+}
+
+// ==================== GESTIONE PERSONE / GRUPPO ====================
+function addPerson() {
+  const input = document.getElementById('new-person-name');
+  const name = sanitizeName(input.value);
+  if (!name) { showToast('Inserisci un nome','error'); return; }
+  const ex = getPersonByName(name);
+  if (ex && ex.archived) { ex.archived = false; renderAll(); showToast(name+' ripristinato!'); input.value=''; pushState(); return; }
+  if (ex) { showToast('Persona già presente','error'); return; }
+  state.people.push({ id: uid(), name, color: state.selectedColor || COLORS[0], archived: false });
+  renderAll(); showToast(name+' aggiunto!'); input.value=''; pushState();
+}
+
+function archivePerson(id) {
+  const p = getPersonById(id); if (!p) return;
+  if (!confirm('Rimuovere '+p.name+'? Verrà spostato tra gli archiviati (lo storico resta).')) return;
+  p.archived = true; renderAll(); showToast(p.name+' archiviato'); pushState();
+}
+
+function restorePerson(id) {
+  const p = getPersonById(id); if (!p) return;
+  p.archived = false; renderAll(); showToast('Ripristinato!'); pushState();
+}
+
+function deletePerson(id) {
+  const p = getPersonById(id); if (!p) return;
+  if (!confirm('Eliminare definitivamente '+p.name+'?')) return;
+  state.people = state.people.filter(x => x.id !== id);
+  renderAll(); showToast('Eliminato'); pushState();
+}
+
+function renamePerson(id) {
+  const p = getPersonById(id); if (!p) return;
+  const newName = prompt('Nuovo nome per '+p.name+':', p.name);
+  if (!newName || !newName.trim()) return;
+  const trimmed = sanitizeName(newName);
+  if (!trimmed) return;
+  const existing = getPersonByName(trimmed);
+  if (existing && existing.id !== id) { showToast('Nome già esistente','error'); return; }
+  p.name = trimmed; renderAll(); showToast('Rinominato!'); pushState();
+}
+
+function copyCode() {
+  navigator.clipboard.writeText(groupCode)
+    .then(() => showToast('Codice copiato!'))
+    .catch(() => showToast(groupCode, 'info'));
+}
+
+function renameGroup() {
+  const n = prompt('Nuovo nome gruppo:', state.groupName);
+  if (!n) return;
+  state.groupName = sanitizeName(n, 60);
+  renderPersone(); pushState(); showToast('Rinominato!');
+}
+
+function leaveGroup() {
+  if (!confirm('Uscire dal gruppo? I dati salvati su questo dispositivo verranno cancellati (quelli online restano).')) return;
+  localStorage.removeItem(LS_KEY);
+  localStorage.removeItem('cp_data_'+groupCode);
+  groupCode = ''; myName = '';
+  state = { people: [], rides: [], groupName: '' };
+  document.getElementById('app').style.display = 'none';
+  document.getElementById('onboarding').style.display = 'flex';
+}
+
+// ==================== CSV ====================
+function exportCSV() {
+  let csv = 'Data,Guidatore,Passeggeri,Assenti\n';
+  state.rides.forEach(r => {
+    r.cars.forEach(c => {
+      const drv  = getPersonById(c.driver)?.name || '';
+      const pass = c.passengers.map(pid => getPersonById(pid)?.name || '').join(';');
+      const abs  = (r.absent || []).map(pid => getPersonById(pid)?.name || '').join(';');
+      csv += `${r.date},${drv},"${pass}","${abs}"\n`;
+    });
+  });
+  const a = document.createElement('a');
+  a.href = 'data:text/csv;charset=utf-8,' + encodeURIComponent(csv);
+  a.download = `carpool_${today()}.csv`; a.click();
+}
+
+function importCSV(ev) {
+  const file = ev.target.files[0]; if (!file) return;
+  const reader = new FileReader();
+  reader.onload = e => {
+    const lines = e.target.result.split('\n').slice(1).filter(l => l.trim());
+    let imported = 0;
+    lines.forEach(line => {
+      const parts = line.split(','); if (parts.length < 2) return;
+      const date = parts[0].trim(), dName = sanitizeName(parts[1]);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !dName) return;
+      let drv = getPersonByName(dName);
+      if (!drv) { drv = { id: uid(), name: dName, color: COLORS[state.people.length % COLORS.length], archived: false }; state.people.push(drv); }
+      let ride = state.rides.find(r => r.date === date);
+      if (!ride) { ride = { date, cars: [], absent: [] }; state.rides.push(ride); }
+      const passNames = (parts[2] || '').replace(/"/g,'').split(';').map(n => sanitizeName(n)).filter(Boolean);
+      const passengers = passNames.map(n => {
+        let p = getPersonByName(n);
+        if (!p) { p = { id: uid(), name: n, color: COLORS[state.people.length % COLORS.length], archived: false }; state.people.push(p); }
+        return p.id;
+      });
+      ride.cars.push({ id: uid(), driver: drv.id, passengers }); imported++;
+    });
+    state.rides.sort((a,b) => b.date.localeCompare(a.date));
+    renderAll(); showToast(imported+' righe importate'); pushState();
+  };
+  reader.readAsText(file); ev.target.value = '';
 }
 
 // ==================== TABS ====================
